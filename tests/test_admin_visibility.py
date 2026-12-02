@@ -73,12 +73,12 @@ class AdminVisibilityTests(unittest.TestCase):
                 codice TEXT, operator TEXT, tipo TEXT, data_inizio DATE, data_fine DATE,
                 nome TEXT, cognome TEXT, regione TEXT, provincia TEXT, comune TEXT,
                 location TEXT, country TEXT, latitudine REAL, longitudine REAL,
-                altitudine REAL, intersezioni TEXT
+                altitudine REAL, intersezioni TEXT, notes TEXT
             )'''))
             conn.execute(text('''CREATE TABLE sighting (
                 id INTEGER PRIMARY KEY, code TEXT, timestamp ADMIN_TEST_TIMESTAMP, operator TEXT,
                 camtrap_id TEXT, wolf_number INTEGER, scalp TEXT, latitude REAL, longitude REAL, notes TEXT,
-                pup_number INTEGER, anomaly TEXT
+                pup_number INTEGER, anomaly TEXT, observer_name TEXT
             )'''))
             conn.execute(text('CREATE TABLE media (id INTEGER PRIMARY KEY, sighting_id INTEGER, image BLOB, new_file_name TEXT, media_type TEXT DEFAULT \'video\', preview_file_name TEXT, capture_metadata TEXT)'))
             for id, (operator, code, latitude) in enumerate([
@@ -88,7 +88,7 @@ class AdminVisibilityTests(unittest.TestCase):
                 params = dict(id=id, operator=operator, code=code, latitude=latitude)
                 conn.execute(text('''INSERT INTO fototrappole VALUES
                     (:code, :operator, :operator, '2026-11-01', NULL, '', '',
-                     'Piemonte', 'Torino', 'Torino', 'Bosco', 'Italia', :latitude, 7, 300, '')
+                     'Piemonte', 'Torino', 'Torino', 'Bosco', 'Italia', :latitude, 7, 300, '', NULL)
                 '''), params)
                 conn.execute(text('''INSERT INTO sighting (id, code, timestamp, operator, camtrap_id, wolf_number, scalp, latitude, longitude, notes) VALUES
                     (:id, :operator, '2026-11-16T12:00:00+00:00', :operator,

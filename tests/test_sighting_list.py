@@ -38,7 +38,7 @@ class SightingListTests(unittest.TestCase):
                 CREATE TABLE sighting (
                     id INTEGER PRIMARY KEY, code TEXT, timestamp SIGHTING_TEST_TIMESTAMP,
                     camtrap_id TEXT, wolf_number INTEGER, scalp TEXT, latitude REAL,
-                    longitude REAL, notes TEXT, operator TEXT, pup_number INTEGER, anomaly TEXT
+                    longitude REAL, notes TEXT, operator TEXT, pup_number INTEGER, anomaly TEXT, observer_name TEXT
                 )
             """))
             conn.execute(text("CREATE TABLE media (id INTEGER PRIMARY KEY, sighting_id INTEGER, image BLOB, new_file_name TEXT, media_type TEXT DEFAULT 'video', preview_file_name TEXT, capture_metadata TEXT)"))

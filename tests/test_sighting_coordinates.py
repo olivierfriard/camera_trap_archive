@@ -28,6 +28,7 @@ class SightingCoordinatesTests(unittest.TestCase):
         self.inserts = []
         self.statements = []
         self.duplicate = False
+        self.existing_codes = []
         self.connection = MagicMock()
         self.connection.execute.side_effect = self.execute
         engine = MagicMock()
@@ -56,6 +57,8 @@ class SightingCoordinatesTests(unittest.TestCase):
                 result.mappings.return_value.fetchone.return_value = self.camera
         elif sql.startswith("SELECT COUNT"):
             result.scalar.return_value = int(self.duplicate)
+        elif sql.startswith("SELECT code FROM sighting"):
+            result.scalars.return_value.all.return_value = self.existing_codes
         elif sql.startswith("INSERT INTO sighting"):
             self.inserts.append(dict(parameters))
             result.scalar.return_value = 42
@@ -70,6 +73,24 @@ class SightingCoordinatesTests(unittest.TestCase):
         response = self.post()
         self.assertEqual(response.status_code, 302)
         self.assertEqual((self.inserts[0]["latitude"], self.inserts[0]["longitude"]), (45.0703, 7.6869))
+
+    def test_video_saves_observer_without_changing_account_owner(self):
+        response = self.post(operator=' Mario Rossi ')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.inserts[-1]['observer_name'], 'Mario Rossi')
+        self.assertEqual(self.inserts[-1]['operator'], 'user')
+        self.duplicate = True
+        response = self.post(operator='Mario <Rossi>')
+        html = response.get_data(as_text=True)
+        self.assertIn('value="Mario &lt;Rossi&gt;"', html)
+        self.assertNotIn('readonly', html)
+
+    def test_video_allocates_final_camera_code_instead_of_stale_suggestion(self):
+        self.existing_codes = ['A261202T', 'A261202TAB01']
+        response = self.post(auto_sighting_code='1', code='A261202TNS01', date='2026-12-02', time_='12:00', operator='Different Observer')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.inserts[-1]['code'], 'A261202TNS03')
+        self.assertEqual(self.inserts[-1]['observer_name'], 'Different Observer')
 
     def test_optional_pup_number_and_anomaly_are_saved_for_video(self):
         for value, expected in (('', None), ('0', 0), ('3', 3)):

@@ -66,7 +66,7 @@ class PhotoWebTests(unittest.TestCase):
     def data(self, html, **changes):
         form = Form(html)
         data = {name: field.get('value', '') for name, field in form.fields.items()}
-        data.update(code='PHOTO-TEST', camtrap_id='FT01', wolf_number='1', scalp='C1', note='Photo notes', latitude='45', longitude='7')
+        data.update(code='PHOTO-TEST', auto_sighting_code='0', camtrap_id='FT01', wolf_number='1', scalp='C1', note='Photo notes', latitude='45', longitude='7')
         data.update(changes)
         return data
 
@@ -147,6 +147,61 @@ class PhotoWebTests(unittest.TestCase):
             html = self.client.get(url).get_data(as_text=True)
             self.assertIn('Numero di cuccioli', html)
             self.assertIn('&lt;b&gt;Zoppia&lt;/b&gt;', html)
+
+    def test_photo_preserves_edited_observer_on_error_and_saves_it_separately(self):
+        payload = self.data(self.upload().get_data(as_text=True), operator='Mario <Rossi>', latitude='bad')
+        response = self.client.post(self.prefix + '/save_info', data=payload)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(Form(response.get_data(as_text=True)).fields['operator']['value'], 'Mario <Rossi>')
+        self.assertNotIn('readonly', Form(response.get_data(as_text=True)).fields['operator'])
+        payload['latitude'] = '45'
+        response = self.client.post(self.prefix + '/save_info', data=payload)
+        self.assertEqual(response.status_code, 302)
+        row = next(row for row in self.rows('sighting') if row['code'] == 'PHOTO-TEST')
+        self.assertEqual(row['operator'], 'alice')
+        self.assertEqual(row['observer_name'], 'Mario <Rossi>')
+        for url in (response.location, self.prefix + '/sighting_list'):
+            self.assertIn('Mario &lt;Rossi&gt;', self.client.get(url).get_data(as_text=True))
+
+    def test_photo_allocates_final_sequence_from_camera_initials_and_keeps_manual_codes(self):
+        with self.db.begin() as conn:
+            conn.execute(text("UPDATE fototrappole SET nome='Mario', cognome='Rossi' WHERE operator='alice'"))
+            conn.execute(text("UPDATE sighting SET code='A261202T' WHERE operator='alice'"))
+        for content, filename, expected in (
+            (self.image_bytes(), 'photo.jpg', 'A261202TMR02'),
+            (self.image_bytes(format='PNG'), 'photo.png', 'A261202TMR03'),
+        ):
+            payload = self.data(self.upload(content, filename).get_data(as_text=True), auto_sighting_code='1',
+                                date='2026-12-02', time_='12:00', code='A261202TMR01', operator='Other Observer')
+            response = self.client.post(self.prefix + '/save_info', data=payload)
+            self.assertEqual(response.status_code, 302)
+            row = next(row for row in self.rows('sighting') if row['code'] == expected)
+            self.assertEqual(row['operator'], 'alice')
+            self.assertEqual(row['observer_name'], 'Other Observer')
+
+    def test_photo_reports_exhausted_sequence_without_inserting(self):
+        with self.db.begin() as conn:
+            conn.execute(text("UPDATE sighting SET code='A261202TMR99' WHERE operator='alice'"))
+        payload = self.data(self.upload().get_data(as_text=True), auto_sighting_code='1', date='2026-12-02', time_='12:00')
+        before = len(self.rows('sighting'))
+        response = self.client.post(self.prefix + '/save_info', data=payload)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('esauriti', response.get_data(as_text=True))
+        self.assertEqual(len(self.rows('sighting')), before)
+        self.assertEqual(self.rows('photo_archive_transfers'), [])
+
+    def test_camera_response_exposes_escaped_names_for_new_sighting_defaults(self):
+        with self.db.begin() as conn:
+            conn.execute(text("UPDATE fototrappole SET nome=:name, cognome=:surname WHERE codice='FT01' AND operator='alice'"),
+                         dict(name='Mario "M"', surname='<Rossi>'))
+        response = self.client.get(self.prefix + '/get_fototrappola_data?camtrap_id=FT01')
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('data-camera-name="Mario &#34;M&#34;"', html)
+        self.assertIn('data-camera-surname="&lt;Rossi&gt;"', html)
+        html = self.upload().get_data(as_text=True)
+        self.assertIn('data-default-camera-operator', html)
+        self.assertIn(self.prefix + '/static/js/sighting-operator.js', html)
 
     def test_photo_rejects_invalid_pup_number_without_losing_draft(self):
         payload = self.data(self.upload().get_data(as_text=True), anomaly='<draft>')

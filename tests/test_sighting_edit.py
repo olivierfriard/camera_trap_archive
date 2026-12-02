@@ -67,7 +67,7 @@ class SightingEditTests(unittest.TestCase):
         with self.database.begin() as conn:
             conn.execute(text("ALTER TABLE sighting ADD COLUMN institution TEXT DEFAULT 'Original institution'"))
             conn.execute(text("ALTER TABLE sighting ADD COLUMN transect_id TEXT DEFAULT 'TR01'"))
-            conn.execute(text("INSERT INTO fototrappole SELECT 'FT02', operator, tipo, data_inizio, data_fine, nome, cognome, regione, provincia, comune, location, country, 44, 8, altitudine, intersezioni FROM fototrappole WHERE operator='alice'"))
+            conn.execute(text("INSERT INTO fototrappole SELECT 'FT02', operator, tipo, data_inizio, data_fine, nome, cognome, regione, provincia, comune, location, country, 44, 8, altitudine, intersezioni, notes FROM fototrappole WHERE operator='alice'"))
             conn.execute(text("UPDATE media SET image=:image WHERE sighting_id=1"), {'image': b'original image'})
             for table in ('video_conversions', 'archive_transfers', 'archive_downloads'):
                 conn.execute(text(f'CREATE TABLE {table} (source_filename TEXT PRIMARY KEY, status TEXT)'))
@@ -135,6 +135,7 @@ class SightingEditTests(unittest.TestCase):
         row = self.row()
         for key in ('operator', 'institution', 'transect_id'):
             self.assertEqual(row[key], before[key])
+        self.assertEqual(row['observer_name'], 'bob')
         self.assertEqual((row['latitude'], row['longitude']), (0, 0))
         self.assertEqual(row['wolf_number'], 0)
         self.assertEqual(row['code'], 'UPDATED')
@@ -162,6 +163,20 @@ class SightingEditTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 302)
                 self.assertIsNone(self.row()['pup_number'])
                 self.assertIsNone(self.row()['anomaly'])
+
+    def test_owner_and_admin_edit_observer_without_changing_ownership(self):
+        for username in ('alice', 'admin'):
+            with self.subTest(username=username):
+                self.fixture.login(username)
+                response = self.client.post(self.path, data=self.data(operator='Mario Rossi'))
+                self.assertEqual(response.status_code, 302)
+                self.assertEqual(self.row()['observer_name'], 'Mario Rossi')
+                self.assertEqual(self.row()['operator'], 'alice')
+                html = self.client.get(self.path).get_data(as_text=True)
+                form = Form(html)
+                self.assertEqual(form.fields['operator']['value'], 'Mario Rossi')
+                self.assertNotIn('readonly', form.fields['operator'])
+                self.assertNotIn('js/sighting-operator.js', html)
 
     def test_edit_rejects_invalid_pup_number_and_preserves_anomaly(self):
         before = self.row()

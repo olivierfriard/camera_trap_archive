@@ -48,6 +48,7 @@ from geocoding import reverse_geocode as lookup_address
 from video_conversion import enqueue_conversion
 from photo_media import PHOTO_EXTENSIONS
 from sighting_fields import parse_pup_number
+from sighting_codes import SightingCodeError, next_sighting_code
 
 config_filename = Path(__file__).with_name(".env")
 
@@ -764,6 +765,29 @@ def get_fototrappola_data():
     return render_template("fototrappola_details.html", fototrappola=fototrappola)
 
 
+@app.route(APP_ROOT + "/next_sighting_code", methods=["GET"])
+@login_required
+def suggest_sighting_code():
+    """Suggest a code from an owned camera and the sighting's local capture date."""
+    value = request.args.get("date", "")
+    try:
+        capture_date = datetime.strptime(value, "%Y-%m-%d").date()
+        if capture_date.isoformat() != value:
+            raise ValueError
+    except ValueError:
+        return jsonify(error="Data non valida. Usa AAAA-MM-GG."), 400
+    with engine.connect() as conn:
+        camera = conn.execute(text("SELECT * FROM fototrappole WHERE codice=:camera AND operator=:operator"),
+                              {"camera": request.args.get("camtrap_id", ""), "operator": session["username"]}).mappings().fetchone()
+        if camera is None:
+            abort(404)
+        try:
+            code = next_sighting_code(conn, capture_date, session.get("code"), camera)
+        except SightingCodeError as error:
+            return jsonify(error=str(error)), 409
+    return jsonify(code=code)
+
+
 @app.route(APP_ROOT + "/nuova_fototrappola", methods=["GET", "POST"])
 @login_required
 def nuova_fototrappola():
@@ -825,6 +849,7 @@ def edit_fototrappola(codice):
             "longitudine",
             "altitudine",
             "intersezioni",
+            "notes",
         )
         submitted = {field: request.form.get(field, "").strip() for field in fields}
         values.update(submitted)
@@ -853,6 +878,7 @@ def edit_fototrappola(codice):
             ):
                 raise ValueError("Altitudine non valida.")
             parameters["location"] = submitted["location"] or None
+            parameters["notes"] = submitted["notes"] or None
         except (ValueError, OverflowError):
             flash(
                 "Verifica i campi obbligatori, le date e le coordinate inserite.",
@@ -872,7 +898,7 @@ def edit_fototrappola(codice):
                         provincia = :provincia, comune = :comune, location = :location,
                         country = :country, latitudine = :latitudine,
                         longitudine = :longitudine, altitudine = :altitudine,
-                        intersezioni = :intersezioni
+                        intersezioni = :intersezioni, notes = :notes
                     WHERE codice = :codice AND operator = :operator
                 """),
                     parameters,
@@ -942,7 +968,7 @@ def save_sighting():
         return save_photo_sighting(sys.modules[__name__])
     if Path(request.form.get("new_file_name") or "").suffix.lower() in PHOTO_EXTENSIONS:
         abort(400)
-    # operator = request.form.get("operator")
+    observer_name = request.form.get("operator", session.get("fullname", "")).strip()
     camtrap_id = request.form.get("camtrap_id")
     code = request.form.get("code")
     wolf_number = request.form.get("wolf_number")
@@ -1027,10 +1053,18 @@ def save_sighting():
                 latitude, longitude = parsed_latitude, parsed_longitude
             except (TypeError, ValueError, OverflowError):
                 invalid_coordinates = True
-        # check if code already present in database
+        invalid_generated_code = False
+        if (request.form.get("auto_sighting_code") == "1" and fototrappola is not None
+                and timestamp is not None and not invalid_timestamp and not invalid_coordinates and not invalid_pup_number):
+            try:
+                code = next_sighting_code(conn, timestamp.date(), session.get("code"), fototrappola, lock=True)
+            except SightingCodeError as error:
+                invalid_generated_code = True
+                flash(str(error), "danger")
+        # Check the final code while the automatic series lock is held through insert.
         query = text("SELECT COUNT(*) FROM sighting WHERE code = :code")
         n_code = conn.execute(query, {"code": code}).scalar()
-        if n_code or invalid_timestamp or invalid_coordinates or invalid_camera or invalid_pup_number:
+        if n_code or invalid_timestamp or invalid_coordinates or invalid_camera or invalid_pup_number or invalid_generated_code:
             if n_code:
                 flash(
                     Markup(
@@ -1074,6 +1108,7 @@ def save_sighting():
                 new_file_name=str(new_file_name),
                 video_url=video_url,
                 operator=session["fullname"],
+                observer_name=observer_name,
                 code=code,
                 date=date,
                 time_=time_,
@@ -1093,9 +1128,9 @@ def save_sighting():
 
         query = text("""
             INSERT INTO sighting
-                (code, operator, institution, timestamp, camtrap_id, scalp, transect_id, wolf_number, pup_number, anomaly, latitude, longitude, notes)
+                (code, operator, observer_name, institution, timestamp, camtrap_id, scalp, transect_id, wolf_number, pup_number, anomaly, latitude, longitude, notes)
             VALUES
-                (:code, :operator, :institution, :timestamp, :camtrap_id, :scalp, :transect_id, :wolf_number, :pup_number, :anomaly, :latitude, :longitude, :notes)
+                (:code, :operator, :observer_name, :institution, :timestamp, :camtrap_id, :scalp, :transect_id, :wolf_number, :pup_number, :anomaly, :latitude, :longitude, :notes)
             RETURNING id;
         """)
 
@@ -1104,6 +1139,7 @@ def save_sighting():
             {
                 "code": code,
                 "operator": session["username"],
+                "observer_name": observer_name or None,
                 "institution": session["institution"],
                 "timestamp": timestamp,
                 "camtrap_id": camtrap_id,
@@ -1192,6 +1228,7 @@ def save_fototrappola():
             longitudine = request.form.get("longitudine")
             altitudine = request.form.get("altitudine")
             intersezioni = request.form.get("intersezioni")
+            notes = request.form.get("notes", "").strip() or None
 
             # Validazione minima (puoi ampliarla)
             if not codice or not tipo:
@@ -1203,12 +1240,12 @@ def save_fototrappola():
                 INSERT INTO fototrappole (
                     codice, tipo, data_inizio, data_fine, nome, cognome,
                     regione, provincia, comune, location, country,
-                    latitudine, longitudine, altitudine, intersezioni, operator
+                    latitudine, longitudine, altitudine, intersezioni, notes, operator
                 )
                 VALUES (
                     :codice, :tipo, :data_inizio, :data_fine, :nome, :cognome,
                     :regione, :provincia, :comune, :location, :country,
-                    :latitudine, :longitudine, :altitudine, :intersezioni, :operator
+                    :latitudine, :longitudine, :altitudine, :intersezioni, :notes, :operator
                 )
             """)
 
@@ -1246,6 +1283,7 @@ def save_fototrappola():
                         "longitudine": float(longitudine),
                         "altitudine": float(altitudine) if altitudine else None,
                         "intersezioni": intersezioni,
+                        "notes": notes,
                         "operator": session["username"],
                     },
                 )
@@ -1284,7 +1322,7 @@ def sighting_list():
         query = text(
             """
             SELECT s.id, s.code, s.operator, s.timestamp, s.camtrap_id, s.wolf_number, s.pup_number, s.anomaly,
-                   s.scalp,
+                   s.scalp, s.observer_name,
                    CASE WHEN s.latitude IS NOT NULL AND s.longitude IS NOT NULL
                         THEN s.latitude ELSE f.latitudine END AS latitude,
                    CASE WHEN s.latitude IS NOT NULL AND s.longitude IS NOT NULL
@@ -1499,6 +1537,7 @@ def edit_sighting(sighting_id):
             wolf_number=row["wolf_number"] if row["wolf_number"] is not None else "",
             pup_number=row["pup_number"] if row["pup_number"] is not None else "",
             anomaly=row["anomaly"] or "",
+            observer_name=row["observer_name"],
             scalp=row["scalp"] or "",
             notes=row["notes"] or "",
             latitude=latitude,
@@ -1525,6 +1564,7 @@ def edit_sighting(sighting_id):
             )
             values["notes"] = request.form.get("note", "")
             values["anomaly"] = request.form.get("anomaly", "")
+            values["observer_name"] = (request.form.get("operator", values["observer_name"]) or "").strip()
             camera = camera_by_code.get(values["camtrap_id"])
             errors = []
             try:
@@ -1607,13 +1647,14 @@ def edit_sighting(sighting_id):
                         text("""
                         UPDATE sighting SET code = :code, timestamp = :timestamp,
                             camtrap_id = :camtrap_id, wolf_number = :wolf_number,
-                            pup_number = :pup_number, anomaly = :anomaly,
+                            pup_number = :pup_number, anomaly = :anomaly, observer_name = :observer_name,
                             scalp = :scalp, notes = :notes, latitude = :latitude, longitude = :longitude
                         WHERE id = :sighting_id AND operator = :operator
                     """),
                         dict(
                             sighting_id=sighting_id,
                             operator=owner,
+                            observer_name=values["observer_name"] or None,
                             code=values["code"],
                             timestamp=timestamp,
                             camtrap_id=values["camtrap_id"] or None,
@@ -1699,7 +1740,7 @@ def view(sighting_id: int):
         query = text(
             """
             SELECT s.id, s.code, s.operator, s.camtrap_id, s.scalp, m.image,
-                   s.wolf_number, s.pup_number, s.anomaly, s.notes, m.new_file_name, m.id AS media_id,
+                   s.wolf_number, s.pup_number, s.anomaly, s.observer_name, s.notes, m.new_file_name, m.id AS media_id,
                    m.media_type, m.preview_file_name,
                    CASE WHEN s.latitude IS NOT NULL AND s.longitude IS NOT NULL
                         THEN s.latitude ELSE f.latitudine END AS latitude,

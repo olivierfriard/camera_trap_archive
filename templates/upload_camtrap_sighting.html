@@ -100,10 +100,9 @@
 
         {# {% include "archive_status.html" %} #}
 
-        {% set auto_sighting_code = not is_edit and (not date or request.form.get('auto_sighting_code') == '1') %}
         <form id="uploadForm" method="post" action="{{ edit_url if is_edit else url_for('save_sighting') }}" enctype="multipart/form-data"
-            {% if auto_sighting_code %}data-sighting-user-code="{{ session.get('code', '') }}"{% endif %}>
-            {% if auto_sighting_code %}<input type="hidden" name="auto_sighting_code" value="1" />{% endif %}
+            {% if not is_edit %}data-sighting-user-code="{{ session.get('code', '') }}" data-sighting-code-url="{{ url_for('suggest_sighting_code') }}"{% endif %}>
+            {% if not is_edit %}<input type="hidden" name="auto_sighting_code" value="{{ '0' if request.form.get('auto_sighting_code') == '0' else '1' }}" />{% endif %}
             {% if is_edit %}
             <input type="hidden" name="csrf_token" value="{{ session['sighting_csrf_token'] }}" />
             {% else %}
@@ -118,8 +117,9 @@
             <div class="field">
                 <label class="label">Operatore</label>
                 <div class="control">
-                    <input class="input" name="operator" type="text" placeholder="operatore" value="{{ operator }}"
-                        readonly />
+                    <input class="input" id="sightingOperator" name="operator" type="text" placeholder="operatore"
+                        value="{{ observer_name if observer_name is defined and observer_name is not none else operator }}"
+                        {% if not is_edit %}data-default-camera-operator{% endif %} />
                 </div>
             </div>
             <div class="columns is-multiline">
@@ -156,6 +156,7 @@
                         <label class="label">Codice avistamento</label>
                         <div class="control">
                             <input class="input" name="code" type="text" value="{{ code }}" required />
+                            <p id="sightingCodeStatus" class="help" role="status" aria-live="polite"></p>
                         </div>
                     </div>
                 </div>
@@ -202,7 +203,7 @@
             </div>
 
             <div class="field">
-                <label class="label" for="anomaly">Anomalia</label>
+                <label class="label" for="anomaly">Fenotipo anomalo</label>
                 <div class="control">
                     <textarea id="anomaly" name="anomaly" class="textarea" rows="2">{{ anomaly|default('', true) }}</textarea>
                 </div>
@@ -238,4 +239,5 @@
 <script src="{{ url_for('static', filename='js/sighting-coordinates.js') }}"></script>
 {% if is_photo %}<script src="{{ url_for('static', filename='js/photo-dates.js') }}"></script>{% endif %}
 {% if not is_edit %}<script src="{{ url_for('static', filename='js/sighting-code.js') }}"></script>{% endif %}
+{% if not is_edit %}<script src="{{ url_for('static', filename='js/sighting-operator.js') }}"></script>{% endif %}
 {% endblock %}

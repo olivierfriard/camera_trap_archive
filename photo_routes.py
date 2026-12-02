@@ -20,6 +20,7 @@ from werkzeug.utils import secure_filename
 from photo_archive import enqueue_photo, enqueue_photo_download
 from photo_media import PHOTO_EXTENSIONS, md5_file, photo_path, prepare_photo, thumbnail_bytes
 from sighting_fields import parse_pup_number
+from sighting_codes import SightingCodeError, next_sighting_code
 
 
 def metadata_dict(value):
@@ -83,6 +84,7 @@ def save_photo_sighting(main):
     )}
     values['notes'] = request.form.get('note', '')
     values['anomaly'] = request.form.get('anomaly', '')
+    values['observer_name'] = request.form.get('operator', session.get('fullname', session['username'])).strip()
     errors = []
     try:
         pups = parse_pup_number(values['pup_number'])
@@ -130,7 +132,8 @@ def save_photo_sighting(main):
                     raise ValueError
             except (ValueError, TypeError, OverflowError):
                 errors.append('Coordinate non valide. Compila entrambe le coordinate oppure lascia entrambe vuote.')
-        if conn.execute(text('SELECT COUNT(*) FROM sighting WHERE code=:code'), {'code': values['code']}).scalar():
+        automatic_code = request.form.get('auto_sighting_code') == '1' and camera is not None and stamp is not None
+        if not automatic_code and conn.execute(text('SELECT COUNT(*) FROM sighting WHERE code=:code'), {'code': values['code']}).scalar():
             errors.append("Il codice dell'avvistamento è già presente nel database.")
         if conn.execute(text('SELECT COUNT(*) FROM media WHERE file_content_md5=:md5 OR new_file_name=:filename'),
                         dict(md5=data['md5'], filename=data['filename'])).scalar():
@@ -150,10 +153,13 @@ def save_photo_sighting(main):
         metadata['initial_selection'] = next((item['source'] for item in metadata.get('candidates', [])
             if stamp is not None and item['date'] == stamp.strftime('%Y-%m-%d') and item['time'] == stamp.strftime('%H:%M:%S')), 'manual')
         with main.engine.begin() as conn:
+            if automatic_code:
+                values['code'] = next_sighting_code(conn, stamp.date(), session.get('code'), camera, lock=True)
             sighting_id = conn.execute(text('''INSERT INTO sighting
-                (code, operator, institution, timestamp, camtrap_id, wolf_number, pup_number, anomaly, scalp, latitude, longitude, notes)
-                VALUES (:code, :operator, :institution, :timestamp, :camtrap_id, :wolves, :pups, :anomaly, :scalp, :lat, :lon, :notes)
+                (code, operator, observer_name, institution, timestamp, camtrap_id, wolf_number, pup_number, anomaly, scalp, latitude, longitude, notes)
+                VALUES (:code, :operator, :observer_name, :institution, :timestamp, :camtrap_id, :wolves, :pups, :anomaly, :scalp, :lat, :lon, :notes)
                 RETURNING id'''), dict(code=values['code'], operator=session['username'], institution=session['institution'],
+                                       observer_name=values['observer_name'] or None,
                                        timestamp=stamp, camtrap_id=values['camtrap_id'] or None, wolves=wolves,
                                        pups=pups, anomaly=values['anomaly'] if values['anomaly'].strip() else None,
                                        scalp=values['scalp'], lat=lat, lon=lon, notes=values['notes'] or None)).scalar_one()
@@ -163,6 +169,9 @@ def save_photo_sighting(main):
                 dict(sighting_id=sighting_id, original=data['original_file_name'], filename=path.name, md5=data['md5'],
                      image=image, preview=preview.name, metadata=metadata)).scalar_one()
             enqueue_photo(conn, media_id, path.name, data['md5'], storage)
+    except SightingCodeError as error:
+        flash(str(error), 'danger')
+        return photo_form(main, data, request.form['photo_upload_token'], values, 400)
     except (OSError, ValueError, IntegrityError):
         main.app.logger.exception('Cannot persist uploaded photo')
         flash('Impossibile salvare la foto. Verifica i dati e riprova.', 'danger')

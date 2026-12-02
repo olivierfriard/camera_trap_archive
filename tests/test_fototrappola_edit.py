@@ -44,15 +44,15 @@ class FototrappolaEditTests(unittest.TestCase):
                 codice TEXT, operator TEXT, tipo TEXT, data_inizio DATE, data_fine DATE,
                 nome TEXT, cognome TEXT, regione TEXT, provincia TEXT, comune TEXT,
                 location TEXT, country TEXT, latitudine REAL, longitudine REAL,
-                altitudine REAL, intersezioni TEXT
+                altitudine REAL, intersezioni TEXT, notes TEXT
             )'''))
             conn.execute(text('''INSERT INTO fototrappole VALUES
                 ('FT01', 'user', 'Camera', '2026-01-02', NULL, 'Nome', 'Cognome',
-                 'Piemonte', 'Torino', 'Torino', 'Bosco', 'Italia', 0, 7.6, 0, 'I1'),
+                 'Piemonte', 'Torino', 'Torino', 'Bosco', 'Italia', 0, 7.6, 0, 'I1', NULL),
                 ('FT01', 'other', 'Other camera', '2026-01-02', NULL, '', '',
-                 '', '', '', '', 'Italia', 46, 8, 500, ''),
+                 '', '', '', '', 'Italia', 46, 8, 500, '', NULL),
                 ('PRIVATE', 'other', 'Private camera', '2026-01-02', NULL, '', '',
-                 '', '', '', '', 'Italia', 46, 8, 500, '')
+                 '', '', '', '', 'Italia', 46, 8, 500, '', NULL)
             '''))
         account = dict(username='user', fullname='User', institution='Test', code='T', is_active=True, is_admin=False)
         for patcher in (
@@ -113,6 +113,29 @@ class FototrappolaEditTests(unittest.TestCase):
         self.assertEqual(rows['user']['location'], 'New location')
         self.assertEqual(rows['user']['data_inizio'], '2026-02-03')
         self.assertIsNone(rows['user']['data_fine'])
+
+    def test_create_saves_optional_notes_under_current_owner(self):
+        for code, notes, expected in [('NEW1', '<Bosco>\nSentiero', '<Bosco>\nSentiero'), ('NEW2', '  ', None)]:
+            with self.subTest(code=code):
+                response = self.client.post(self.main.APP_ROOT + '/save_fototrappola',
+                                           data=self.data(codice=code, notes=notes, operator='other'))
+                self.assertEqual(response.status_code, 302)
+                with self.database.connect() as conn:
+                    row = conn.execute(text('SELECT operator, notes FROM fototrappole WHERE codice=:code'), {'code':code}).one()
+                self.assertEqual(tuple(row), ('user', expected))
+
+    def test_notes_are_editable_escaped_and_preserved_on_validation_errors(self):
+        other = self.rows()['other']
+        self.assertEqual(self.client.post(self.path, data=self.data(notes='<Bosco>\nSentiero')).status_code, 302)
+        self.assertEqual(self.rows()['user']['notes'], '<Bosco>\nSentiero')
+        self.assertEqual(self.rows()['other'], other)
+        self.assertIn('&lt;Bosco&gt;\nSentiero</textarea>', self.client.get(self.path).get_data(as_text=True))
+        response = self.client.post(self.path, data=self.data(notes='<draft>', latitudine='91'))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('&lt;draft&gt;</textarea>', response.get_data(as_text=True))
+        self.assertEqual(self.rows()['user']['notes'], '<Bosco>\nSentiero')
+        self.assertEqual(self.client.post(self.path, data=self.data(notes=' ')).status_code, 302)
+        self.assertIsNone(self.rows()['user']['notes'])
 
     def test_foreign_or_missing_camera_is_not_accessible(self):
         for code in ['PRIVATE', 'MISSING']:

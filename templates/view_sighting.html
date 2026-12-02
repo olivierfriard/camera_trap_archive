@@ -28,6 +28,7 @@
         {{ user }} ({{ row.operator }}) {{ institution }}<br>
 
         Id fototrappola: <b>{{ row.camtrap_id }}</b><br>
+        Operatore: <b>{{ row.observer_name if row.observer_name else 'Non indicato' }}</b><br>
 
         <div class="box mt-4">
             {{ coordinates(row.latitude, row.longitude, row.coordinate_source) }}
@@ -35,7 +36,7 @@
 
         Number of wolves; <b>{{ row.wolf_number }}</b><br>
         Numero di cuccioli: <b>{{ row.pup_number if row.pup_number is not none else 'Non indicato' }}</b><br>
-        Anomalia: <span style="white-space: pre-wrap">{{ row.anomaly if row.anomaly else 'Non indicata' }}</span><br>
+        Fenotipo anomalo: <span style="white-space: pre-wrap">{{ row.anomaly if row.anomaly else 'Non indicato' }}</span><br>
 
         SCALP: <b>{{ row.scalp }}</b><br>
 
